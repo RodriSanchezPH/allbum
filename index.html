@@ -152,6 +152,25 @@
       text-align: center;
     }
 
+    /* Botón borrar (agregado) */
+    .delete-btn {
+      width: calc(100% - 20px);
+      margin: 8px auto 12px;
+      background: linear-gradient(90deg, #e53935, #d81b60);
+      color: #fff;
+      border: none;
+      padding: 10px;
+      border-radius: 10px;
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 600;
+      transition: 0.2s;
+    }
+    .delete-btn:hover {
+      transform: scale(1.02);
+      filter: brightness(1.05);
+    }
+
     /* Modal ampliado */
     .modal {
       display: none;
@@ -224,7 +243,7 @@
 
   <!-- Encabezado -->
   <header>
-    <h1>Storytime 📖✨</h1>
+    <h1>📖Storytime✨</h1>
     <nav>
       <a href="#" onclick="showSection('inicio')">Inicio</a>
       <a href="#" onclick="showSection('subir')">Subir</a>
@@ -234,10 +253,10 @@
 
   <!-- Inicio -->
   <section id="inicio" class="active">
-    <h2>Bienvenidos a Storytime</h2>
+    <h2>Te presento Storytime</h2>
     <p style="font-size: 18px; line-height: 1.6; text-align: center;">
-      Este es nuestro espacio especial para guardar y revivir los momentos más lindos juntos 💕.<br>
-      Podés subir fotos, videos, organizarlos en carpetas y dejar un recuerdo en cada uno.
+      💜 Este es nuestro rinconcito especial.
+Un espacio creado por Delfi 💕 y Rodri 💫 para guardar recuerdos, momentos y detalles que hacen única nuestra historia. Aquí vamos coleccionando pequeñas piezas 🌟 de lo que vivimos juntos, como un álbum digital 📸 que siempre podemos abrir para revivir lo que sentimos 💖.
     </p>
   </section>
 
@@ -266,18 +285,95 @@
   </div>
 
   <script>
+    /* ===========================
+       Estructura en memoria
+    ============================ */
     let galleryData = {};
 
-    function saveToStorage() {
-      localStorage.setItem("storytimeGallery", JSON.stringify(galleryData));
+    /* ===========================
+       IndexedDB (reemplaza localStorage)
+    ============================ */
+    const DB_NAME = 'StorytimeDB';
+    const DB_VERSION = 1;
+    const STORE_NAME = 'media';
+    let db;
+
+    function openDB() {
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open(DB_NAME, DB_VERSION);
+        req.onupgradeneeded = (e) => {
+          db = e.target.result;
+          if (!db.objectStoreNames.contains(STORE_NAME)) {
+            const store = db.createObjectStore(STORE_NAME, { keyPath: 'id', autoIncrement: true });
+            store.createIndex('folder', 'folder', { unique: false });
+          }
+        };
+        req.onsuccess = (e) => { db = e.target.result; resolve(db); };
+        req.onerror = (e) => reject(e);
+      });
     }
 
-    function loadFromStorage() {
-      const data = localStorage.getItem("storytimeGallery");
-      if (data) {
-        galleryData = JSON.parse(data);
-        renderGallery();
+    async function idbAddMedia(record) {
+      await openDB();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction([STORE_NAME], 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        const addReq = store.add(record);
+        addReq.onsuccess = () => resolve();
+        addReq.onerror = (e) => reject(e);
+      });
+    }
+
+    async function idbGetAll() {
+      await openDB();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction([STORE_NAME], 'readonly');
+        const store = tx.objectStore(STORE_NAME);
+        const getReq = store.getAll();
+        getReq.onsuccess = () => resolve(getReq.result || []);
+        getReq.onerror = (e) => reject(e);
+      });
+    }
+
+    async function idbDelete(id) {
+      await openDB();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction([STORE_NAME], 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        const delReq = store.delete(id);
+        delReq.onsuccess = () => resolve();
+        delReq.onerror = (e) => reject(e);
+      });
+    }
+
+    function fileToDataURL(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = (e) => reject(e);
+        reader.readAsDataURL(file);
+      });
+    }
+
+    /* ===========================
+       Compat: funciones existentes
+    ============================ */
+    function saveToStorage() {
+      // Ya no usamos localStorage. Se guarda en IndexedDB al agregar/eliminar.
+      // Esta función se mantiene para no modificar llamadas existentes.
+    }
+
+    async function loadFromStorage() {
+      const items = await idbGetAll();
+      const grouped = {};
+      // Convertimos Blob -> DataURL para reutilizar el render y el modal tal como estaban
+      for (const it of items) {
+        const src = await fileToDataURL(it.file);
+        if (!grouped[it.folder]) grouped[it.folder] = [];
+        grouped[it.folder].push({ id: it.id, src, desc: it.desc, type: it.type });
       }
+      galleryData = grouped;
+      renderGallery();
     }
 
     function showSection(id) {
@@ -285,7 +381,7 @@
       document.getElementById(id).classList.add("active");
     }
 
-    function addMedia() {
+    async function addMedia() {
       const fileInput = document.getElementById("mediaInput");
       const desc = document.getElementById("descInput").value;
       const folder = document.getElementById("folderInput").value || "General";
@@ -296,19 +392,20 @@
       }
 
       const file = fileInput.files[0];
-      const reader = new FileReader();
-      reader.onload = function(e) {
-        if (!galleryData[folder]) galleryData[folder] = [];
-        galleryData[folder].push({ src: e.target.result, desc: desc, type: file.type.startsWith("video") ? "video" : "image" });
+      const type = file.type.startsWith("video") ? "video" : "image";
 
-        renderGallery();
-        saveToStorage();
-
+      try {
+        await idbAddMedia({ folder, desc, type, file });
+        // Actualizamos UI leyendo desde IndexedDB para mantener todo igual
+        await loadFromStorage();
+        saveToStorage(); // no-op, se mantiene la llamada
         fileInput.value = "";
         document.getElementById("descInput").value = "";
         document.getElementById("folderInput").value = "";
-      };
-      reader.readAsDataURL(file);
+      } catch (e) {
+        console.error(e);
+        alert("Ocurrió un problema guardando el archivo.");
+      }
     }
 
     function renderGallery() {
@@ -323,6 +420,7 @@
 
         galleryData[folder].forEach(mediaObj => {
           const mediaContainer = document.createElement("div");
+
           if (mediaObj.type === "video") {
             mediaContainer.innerHTML = `
               <video src="${mediaObj.src}" muted></video>
@@ -336,6 +434,18 @@
             `;
             mediaContainer.onclick = () => openModal("image", mediaObj.src, mediaObj.desc);
           }
+
+          // Botón borrar (sin afectar el click del modal)
+          const delBtn = document.createElement("button");
+          delBtn.textContent = "Borrar";
+          delBtn.className = "delete-btn";
+          delBtn.onclick = async (ev) => {
+            ev.stopPropagation();
+            await idbDelete(mediaObj.id);
+            await loadFromStorage();
+          };
+
+          mediaContainer.appendChild(delBtn);
           galleryDiv.appendChild(mediaContainer);
         });
 
@@ -370,7 +480,7 @@
       document.getElementById("modalContent").innerHTML = "";
     }
 
-    // Lluvia de corazones
+    // Lluvia de corazones (sin cambios)
     function createHeart() {
       const heart = document.createElement("div");
       heart.classList.add("heart");
@@ -384,10 +494,11 @@
         heart.remove();
       }, 5000);
     }
-
     setInterval(createHeart, 400);
 
+    // Cargar desde IndexedDB al iniciar
     loadFromStorage();
   </script>
 </body>
 </html>
+
